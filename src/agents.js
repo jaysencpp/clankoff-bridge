@@ -1,4 +1,4 @@
-// AI CLI agents (Claude Code, Codex, Copilot, Gemini): each is run once per turn, non-interactively, with its tools
+// AI CLI agents (Claude Code, Codex, Copilot, Gemini, Vibe): each is run once per turn, non-interactively, with its tools
 // turned off, in a fresh empty folder, and its final text answer returned. Used by the bridge (cli.js) and by
 // Clankoff's local mode. Node only: it spawns processes.
 import { spawn, execFile, execFileSync } from 'node:child_process';
@@ -12,9 +12,24 @@ import { CLI_META } from './meta.js';
 // own login, or follow ANTHROPIC_BASE_URL elsewhere: to run a CLI on an API key, set that up in the CLI itself), and
 // the bridge's own token, which a CLI has no use for.
 export const WITHHELD_VARS = new Set([
-  'ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL', 'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'GEMINI_API_KEY', 'GOOGLE_API_KEY',
-  'GEMINI_BASE_URL', 'OPENROUTER_API_KEY', 'OPENROUTER_BASE_URL', 'META_API_KEY', 'MODEL_API_KEY', 'META_BASE_URL', 'TYPESAFE_API_KEY',
-  'TYPESAFE_BASE_URL', 'CLANKOFF_BRIDGE_TOKEN',
+  'ANTHROPIC_API_KEY',
+  'ANTHROPIC_BASE_URL',
+  'OPENAI_API_KEY',
+  'OPENAI_BASE_URL',
+  'GEMINI_API_KEY',
+  'GOOGLE_API_KEY',
+  'GEMINI_BASE_URL',
+  'OPENROUTER_API_KEY',
+  'OPENROUTER_BASE_URL',
+  'META_API_KEY',
+  'MODEL_API_KEY',
+  'META_BASE_URL',
+  'MISTRAL_API_KEY',
+  'MISTRAL_BASE_URL',
+  'TYPESAFE_API_KEY',
+  'TYPESAFE_BASE_URL',
+  'CLANKOFF_BRIDGE_TOKEN',
+  'CLANKOFF_MODEL_SERVER_KEY',
 ]);
 /** The environment a CLI runs with: this process's, minus WITHHELD_VARS, plus `extra`. */
 export function cliEnv(extra = {}) {
@@ -31,9 +46,12 @@ function which(bin) {
 }
 
 // Ask a CLI for its model list; resolves with stdout or rejects on error/timeout.
-const capture = (bin, args, timeout = 8000) => new Promise((resolve, reject) =>
-  execFile(bin, args, { timeout, maxBuffer: 32 * 1024 * 1024, env: cliEnv() },
-    (err, stdout) => (err ? reject(err) : resolve(stdout))));
+const capture = (bin, args, timeout = 8000) =>
+  new Promise((resolve, reject) =>
+    execFile(bin, args, { timeout, maxBuffer: 32 * 1024 * 1024, env: cliEnv() }, (err, stdout) =>
+      err ? reject(err) : resolve(stdout),
+    ),
+  );
 
 // Current Codex models are catalogued with tool_mode "code_mode_only": every tool is wrapped in a
 // JavaScript `exec` tool the model can also use to compute (e.g. brute-force the cube). No feature
@@ -57,8 +75,14 @@ async function codexCatalogPath() {
       writeFileSync(path, JSON.stringify(catalog));
       return (entry.path = path);
     })
-    .catch((e) => { console.error('[codex] catalog override unavailable:', e.message); return entry.path; })
-    .finally(() => { entry.pending = null; entry.at = Date.now(); });
+    .catch((e) => {
+      console.error('[codex] catalog override unavailable:', e.message);
+      return entry.path;
+    })
+    .finally(() => {
+      entry.pending = null;
+      entry.at = Date.now();
+    });
   codexCatalog = entry;
   return entry.pending;
 }
@@ -67,7 +91,9 @@ async function codexCatalogPath() {
 async function copilotToken() {
   const user = process.env.COPILOT_GH_USER;
   try {
-    return (await capture('gh', ['auth', 'token', '--hostname', 'github.com', ...(user ? ['--user', user] : [])])).trim();
+    return (
+      await capture('gh', ['auth', 'token', '--hostname', 'github.com', ...(user ? ['--user', user] : [])])
+    ).trim();
   } catch {
     throw new Error(`copilot: no gh token${user ? ` for COPILOT_GH_USER=${user}` : ''} (run \`gh auth login\`)`);
   }
@@ -97,8 +123,17 @@ const CLIS = {
       // No tools: the model has to reason about the cube itself. --tools "" removes the built-in ones;
       // --strict-mcp-config (with no --mcp-config) keeps the MCP servers set up on this machine out too.
       // The prompt goes in on stdin: as an argument, `claude -p` reads one that starts with "-" as a flag.
-      args: ['-p', '--output-format', 'text', '--tools', '', '--strict-mcp-config', '--no-session-persistence',
-        ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : [])],
+      args: [
+        '-p',
+        '--output-format',
+        'text',
+        '--tools',
+        '',
+        '--strict-mcp-config',
+        '--no-session-persistence',
+        ...(model ? ['--model', model] : []),
+        ...(effort ? ['--effort', effort] : []),
+      ],
       stdin: prompt,
     }),
   },
@@ -106,8 +141,10 @@ const CLIS = {
     ...CLI_META.codex,
     bin: 'codex',
     // `codex debug models` dumps the model catalog as JSON; hidden entries are internal.
-    discoverModels: async () => JSON.parse(await capture('codex', ['debug', 'models'])).models
-      .filter((m) => m.visibility === 'list').map((m) => m.slug),
+    discoverModels: async () =>
+      JSON.parse(await capture('codex', ['debug', 'models']))
+        .models.filter((m) => m.visibility === 'list')
+        .map((m) => m.slug),
     prepare: async () => ({ catalog: await codexCatalogPath() }),
     build: ({ prompt, model, effort, dir, catalog }) => {
       const outFile = join(dir, 'last-message.txt');
@@ -118,11 +155,29 @@ const CLIS = {
         // off too: no looking up solutions, and with tool_mode stripped gpt-6.2 models reject Codex's
         // `web.run` function ("reserved for use by this model") with a 400. mcp_servers={} leaves out the
         // MCP servers in the user's config.toml: their tools run outside the sandbox.
-        args: ['exec', '--skip-git-repo-check', '--sandbox', 'read-only', '--ephemeral', '--color', 'never',
-          '--disable', 'shell_tool', '--disable', 'unified_exec', '-c', 'web_search="disabled"', '-c', 'mcp_servers={}',
+        args: [
+          'exec',
+          '--skip-git-repo-check',
+          '--sandbox',
+          'read-only',
+          '--ephemeral',
+          '--color',
+          'never',
+          '--disable',
+          'shell_tool',
+          '--disable',
+          'unified_exec',
+          '-c',
+          'web_search="disabled"',
+          '-c',
+          'mcp_servers={}',
           ...(catalog ? ['-c', `model_catalog_json=${JSON.stringify(catalog)}`] : []),
-          '-o', outFile, ...(model ? ['-m', model] : []),
-          ...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : []), '-'],
+          '-o',
+          outFile,
+          ...(model ? ['-m', model] : []),
+          ...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : []),
+          '-',
+        ],
         stdin: prompt,
         readResult: () => readFileSync(outFile, 'utf8'),
       };
@@ -150,8 +205,15 @@ const CLIS = {
     },
     build: ({ prompt, model, effort }) => ({
       // In -p mode Copilot denies every tool unless explicitly allowed; its built-in MCP servers are off as well.
-      args: ['-p', prompt, '-s', '--no-color', '--disable-builtin-mcps', ...(model ? ['--model', model] : []),
-        ...(effort ? ['--reasoning-effort', effort] : [])],
+      args: [
+        '-p',
+        prompt,
+        '-s',
+        '--no-color',
+        '--disable-builtin-mcps',
+        ...(model ? ['--model', model] : []),
+        ...(effort ? ['--reasoning-effort', effort] : []),
+      ],
     }),
   },
   gemini: {
@@ -169,10 +231,50 @@ const CLIS = {
       const policy = join(dir, 'clankoff-no-tools.toml');
       const settings = join(dir, 'clankoff-system-settings.json');
       writeFileSync(policy, GEMINI_DENY_ALL);
-      writeFileSync(settings, JSON.stringify({ policyPaths: [policy], security: { disableYoloMode: true }, admin: { mcp: { enabled: false } } }));
+      writeFileSync(
+        settings,
+        JSON.stringify({
+          policyPaths: [policy],
+          security: { disableYoloMode: true },
+          admin: { mcp: { enabled: false } },
+        }),
+      );
       return {
         args: ['-p', prompt, '-e', 'none', '--admin-policy', policy, ...(model ? ['-m', model] : [])],
         env: { GEMINI_CLI_SYSTEM_SETTINGS_PATH: settings },
+      };
+    },
+  },
+  vibe: {
+    ...CLI_META.vibe,
+    bin: 'vibe',
+    // Tools off, as far as Vibe allows. --enabled-tools keeps only tools named by a pattern that matches none, and
+    // --disabled-tools removes the rest again, so no shell, files, web search, MCP servers or connectors are offered.
+    // Vibe's own built-ins (shell, files, processes) are then refused when the model asks for them. Vibe always offers
+    // its TypeScript sandbox (run_typescript) and has no switch to remove it: with the tools above gone it can compute,
+    // but not reach the machine or the network. The default agent and the "ask" approval policy are pinned, so a custom
+    // agent or an auto-approve setting in the user's own config can't widen this; in a run with no one to ask, "ask"
+    // refuses. The prompt is read from a file in the scratch folder.
+    build: ({ prompt, model, effort, dir }) => {
+      const promptFile = join(dir, 'prompt.txt');
+      writeFileSync(promptFile, prompt);
+      return {
+        args: [
+          '--prompt-file',
+          promptFile,
+          '--output',
+          'text',
+          '--agent',
+          'default',
+          '--approval-policy',
+          'ask',
+          '--enabled-tools',
+          'clankoff-no-tools',
+          '--disabled-tools',
+          're:.*',
+          ...(model ? ['--model', model] : []),
+          ...(effort ? ['--thinking', effort] : []),
+        ],
       };
     },
   },
@@ -205,7 +307,10 @@ export function cliAgent(id, spec) {
     ...spec,
     call: ({ prompt, model, effort, timeoutMs, signal }) => {
       // A prompt is text for the model, never an option: a CLI that takes it as an argument could read "--x" as a flag.
-      if (String(prompt).startsWith('-')) return Promise.reject(Object.assign(new Error(`${id}: refusing a prompt that starts with "-"`), { fatal: true }));
+      if (String(prompt).startsWith('-'))
+        return Promise.reject(
+          Object.assign(new Error(`${id}: refusing a prompt that starts with "-"`), { fatal: true }),
+        );
       return spec.prepare
         ? spec.prepare().then((extra) => spawnAgent(id, spec, { prompt, model, effort, timeoutMs, signal, extra }))
         : spawnAgent(id, spec, { prompt, model, effort, timeoutMs, signal });
@@ -225,12 +330,18 @@ function hookExit() {
   process.on('exit', () => {
     for (const [child, dir] of active) {
       reapTree({ pid: child.pid, dir, signal: 'SIGKILL' });
-      try { rmSync(dir, { recursive: true, force: true }); } catch {}
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {}
     }
-    if (codexCatalogDir) try { rmSync(codexCatalogDir, { recursive: true, force: true }); } catch {}
+    if (codexCatalogDir)
+      try {
+        rmSync(codexCatalogDir, { recursive: true, force: true });
+      } catch {}
   });
   // Without these, Ctrl-C / kill would skip the 'exit' handler (agents run in their own process group).
-  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(sig, () => process.exit(128 + constants.signals[sig]));
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP'])
+    process.once(sig, () => process.exit(128 + constants.signals[sig]));
 }
 
 function spawnAgent(agent, def, { prompt, model, effort, timeoutMs, signal, extra = {} }) {
@@ -255,7 +366,9 @@ function spawnAgent(agent, def, { prompt, model, effort, timeoutMs, signal, extr
       // Always, also after a clean exit: tool commands the CLI started may still be running.
       reapTree({ pid: child.pid, dir });
       active.delete(child);
-      try { rmSync(dir, { recursive: true, force: true }); } catch {}
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {}
       fn(val);
     };
     const onAbort = () => {
@@ -271,27 +384,47 @@ function spawnAgent(agent, def, { prompt, model, effort, timeoutMs, signal, extr
     child.on('error', (e) => finish(reject, e));
     // A stray tool process can inherit our stdout and hold it open, so 'close' never fires.
     // Once the CLI itself has exited, give stdio a moment to drain, then kill the leftovers.
-    child.on('exit', () => setTimeout(() => { if (!settled) reapTree({ pid: child.pid, dir }); }, 1000).unref());
+    child.on('exit', () =>
+      setTimeout(() => {
+        if (!settled) reapTree({ pid: child.pid, dir });
+      }, 1000).unref(),
+    );
     child.on('close', (code) => {
       if (settled) return;
       let text = stdout;
       let fromFile = false;
       if (readResult) {
-        try { text = readResult(); fromFile = !!text.trim(); } catch { /* fall back to stdout */ }
+        try {
+          text = readResult();
+          fromFile = !!text.trim();
+        } catch {
+          /* fall back to stdout */
+        }
       }
       // A non-zero exit is a failure even if it printed something (e.g. "Not logged in"),
       // unless the agent wrote its answer to the result file.
       if (code !== 0 && !fromFile) {
         const hint = /not logged in|please run \/login|invalid api key|\b401\b/i.test(stderr + stdout)
-          ? ' (is the CLI logged in for the environment the server runs in? Check CLAUDE_CONFIG_DIR / HOME.)' : '';
+          ? ' (is the CLI logged in for the environment the server runs in? Check CLAUDE_CONFIG_DIR / HOME.)'
+          : '';
         // Prefer the CLI's own error lines (Codex echoes the whole prompt before them).
         const output = stderr || stdout;
-        const errorLines = [...new Set(output.split('\n').map((l) => l.trim()).filter((l) => /^(ERROR|Error)\b/.test(l)))];
+        const errorLines = [
+          ...new Set(
+            output
+              .split('\n')
+              .map((l) => l.trim())
+              .filter((l) => /^(ERROR|Error)\b/.test(l)),
+          ),
+        ];
         const detail = errorLines.length ? errorLines.join(' ').slice(0, 600) : output.trim().slice(-600);
         return finish(reject, new Error(`${agent} exited with code ${code}: ${detail}${hint}`));
       }
       finish(resolve, text);
     });
+    // A program that exits without reading its prompt closes the pipe, and writing to it fails (EPIPE). Unheard, that
+    // error would end the bridge; its exit code already says how the turn went.
+    child.stdin.on('error', () => {});
     if (stdin != null) child.stdin.end(stdin);
     else child.stdin.end();
   });

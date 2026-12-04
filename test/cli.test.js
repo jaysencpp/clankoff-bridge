@@ -14,7 +14,9 @@ const { version } = JSON.parse(readFileSync(new URL('../package.json', import.me
 const TOKEN = 'clk_bridge_cli';
 
 let site;
-before(async () => { site = await fakeSite({ tokens: { [TOKEN]: 'Ada' } }); });
+before(async () => {
+  site = await fakeSite({ tokens: { [TOKEN]: 'Ada' } });
+});
 after(() => site.stop());
 
 /**
@@ -27,32 +29,72 @@ function bridge(t, argv = [], { env = {}, dotenv, saved } = {}) {
   const config = join(home, 'config', 'clankoff-bridge', 'config.json');
   mkdirSync(cwd);
   if (dotenv) writeFileSync(join(cwd, '.env'), dotenv);
-  if (saved) { mkdirSync(join(home, 'config', 'clankoff-bridge'), { recursive: true }); writeFileSync(config, JSON.stringify(saved)); }
+  if (saved) {
+    mkdirSync(join(home, 'config', 'clankoff-bridge'), { recursive: true });
+    writeFileSync(config, JSON.stringify(saved));
+  }
   // only what the bridge needs from this environment: no token or site of the person running the tests
-  const base = Object.fromEntries(['PATH', 'HOME', 'USERPROFILE', 'SystemRoot', 'TMPDIR', 'TEMP'].filter((k) => process.env[k]).map((k) => [k, process.env[k]]));
-  const child = spawn(process.execPath, [CLI, ...argv], { cwd, env: { ...base, XDG_CONFIG_HOME: join(home, 'config'), APPDATA: join(home, 'config'), ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const base = Object.fromEntries(
+    ['PATH', 'HOME', 'USERPROFILE', 'SystemRoot', 'TMPDIR', 'TEMP']
+      .filter((k) => process.env[k])
+      .map((k) => [k, process.env[k]]),
+  );
+  const child = spawn(process.execPath, [CLI, ...argv], {
+    cwd,
+    env: { ...base, XDG_CONFIG_HOME: join(home, 'config'), APPDATA: join(home, 'config'), ...env },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
   const run = { child, config, out: '', err: '' };
-  child.stdout.on('data', (d) => { run.out += d; run.onOutput?.(); });
-  child.stderr.on('data', (d) => { run.err += d; });
-  run.done = new Promise((res) => child.on('close', (code, signal) => res({ code, signal, out: run.out, err: run.err })));
+  child.stdout.on('data', (d) => {
+    run.out += d;
+    run.onOutput?.();
+  });
+  child.stderr.on('data', (d) => {
+    run.err += d;
+  });
+  run.done = new Promise((res) =>
+    child.on('close', (code, signal) => res({ code, signal, out: run.out, err: run.err })),
+  );
   /** How it ended. For a run that is expected to stop by itself: one that is still going after `ms` fails here. */
-  run.exits = (ms = 15_000) => new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`the bridge was expected to stop, but is still running after ${ms} ms:\n${run.out}${run.err}`)), ms);
-    run.done.then((r) => { clearTimeout(timer); resolve(r); });
-  });
+  run.exits = (ms = 15_000) =>
+    new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () =>
+          reject(
+            new Error(`the bridge was expected to stop, but is still running after ${ms} ms:\n${run.out}${run.err}`),
+          ),
+        ms,
+      );
+      run.done.then((r) => {
+        clearTimeout(timer);
+        resolve(r);
+      });
+    });
   /** Resolves once stdout has shown `re`; rejects if the bridge exits first. */
-  run.shows = (re) => new Promise((resolve, reject) => {
-    const check = () => re.test(run.out) && resolve(run.out);
-    run.onOutput = check;
-    check();
-    run.done.then(({ code, out, err }) => reject(new Error(`the bridge exited (${code}) before printing ${re}:\n${out}${err}`)));
+  run.shows = (re) =>
+    new Promise((resolve, reject) => {
+      const check = () => re.test(run.out) && resolve(run.out);
+      run.onOutput = check;
+      check();
+      run.done.then(({ code, out, err }) =>
+        reject(new Error(`the bridge exited (${code}) before printing ${re}:\n${out}${err}`)),
+      );
+    });
+  t.after(async () => {
+    child.kill('SIGKILL');
+    await run.done;
+    rmSync(home, { recursive: true, force: true });
   });
-  t.after(async () => { child.kill('SIGKILL'); await run.done; rmSync(home, { recursive: true, force: true }); });
   return run;
 }
 
 test('--version and --help', async (t) => {
-  assert.deepEqual(await bridge(t, ['--version']).exits().then(({ code, out }) => [code, out.trim()]), [0, version]);
+  assert.deepEqual(
+    await bridge(t, ['--version'])
+      .exits()
+      .then(({ code, out }) => [code, out.trim()]),
+    [0, version],
+  );
   const help = await bridge(t, ['--help']).exits();
   assert.equal(help.code, 0);
   assert.match(help.out, new RegExp(`^clankoff-bridge ${version.replaceAll('.', '\\.')}\\nusage: npx clankoff-bridge`));
@@ -65,11 +107,28 @@ test('the token is never taken from the command line', async (t) => {
   assert.match(r.err, /Unknown option '--token'/);
 });
 
-test('a site that isn\'t https (or this machine) is refused', async (t) => {
+test('a model server address that would go out unencrypted is refused before anything else', async (t) => {
+  const r = await bridge(t, ['--model-server', 'http://models.example.com/v1', '--server', site.url]).exits();
+  assert.equal(r.code, 2);
+  assert.match(r.err, /refusing http:\/\/models\.example\.com for the model server/);
+  assert.doesNotMatch(r.out, /Site:/, 'it stopped before connecting');
+});
+
+test('a --command whose program cannot be found is refused before anything else', async (t) => {
+  const r = await bridge(t, ['--command', 'clankoff-no-such-program --x', '--server', site.url]).exits();
+  assert.equal(r.code, 2);
+  assert.match(r.err, /--command: can't find "clankoff-no-such-program"/);
+  assert.doesNotMatch(r.out, /Site:/, 'it stopped before connecting');
+});
+
+test("a site that isn't https (or this machine) is refused", async (t) => {
   const r = await bridge(t, ['--server', 'http://clankoff.example'], { env: { CLANKOFF_BRIDGE_TOKEN: TOKEN } }).exits();
   assert.equal(r.code, 2);
   assert.match(r.err, /unencrypted/);
-  assert.equal((await bridge(t, [], { env: { CLANKOFF_SERVER: 'not a url', CLANKOFF_BRIDGE_TOKEN: TOKEN } }).exits()).code, 2);
+  assert.equal(
+    (await bridge(t, [], { env: { CLANKOFF_SERVER: 'not a url', CLANKOFF_BRIDGE_TOKEN: TOKEN } }).exits()).code,
+    2,
+  );
 });
 
 test('without a token and without a terminal, it says what to set and stops', async (t) => {
@@ -101,12 +160,19 @@ test('a turn for a CLI that --agents left out is refused', async (t) => {
   const conn = await arriving;
   await run.shows(/ready:/);
   conn.send({ type: 'turn', id: 't1', agent: 'claude', prompt: 'p' });
-  assert.deepEqual(await conn.next((m) => m.id === 't1'), { type: 'error', id: 't1', message: 'no claude CLI on this machine', fatal: true });
+  assert.deepEqual(await conn.next((m) => m.id === 't1'), {
+    type: 'error',
+    id: 't1',
+    message: 'no claude CLI on this machine',
+    fatal: true,
+  });
 });
 
 test('a .env file in the current folder is read', async (t) => {
   const arriving = site.connection();
-  const run = bridge(t, ['--agents', 'none'], { dotenv: `CLANKOFF_SERVER=${site.url}\nCLANKOFF_BRIDGE_TOKEN=${TOKEN}\n` });
+  const run = bridge(t, ['--agents', 'none'], {
+    dotenv: `CLANKOFF_SERVER=${site.url}\nCLANKOFF_BRIDGE_TOKEN=${TOKEN}\n`,
+  });
   await arriving;
   await run.shows(/ready: .* as Ada/);
 });
@@ -119,14 +185,18 @@ test('the remembered site and token are used, and --server for another site does
 
   const other = await fakeSite({ tokens: { [TOKEN]: 'Mallory' } });
   t.after(() => other.stop());
-  const r = await bridge(t, ['--agents', 'none', '--server', other.url], { saved: { server: site.url, token: TOKEN } }).exits();
+  const r = await bridge(t, ['--agents', 'none', '--server', other.url], {
+    saved: { server: site.url, token: TOKEN },
+  }).exits();
   assert.equal(r.code, 2);
   assert.match(r.err, /CLANKOFF_BRIDGE_TOKEN is not set/);
   assert.deepEqual(other.whoami, [], 'the token saved for one site is not sent to another');
 });
 
-test('a token the site refuses: the environment\'s stops the bridge, a remembered one is forgotten', async (t) => {
-  const fromEnv = await bridge(t, ['--agents', 'none'], { env: { CLANKOFF_SERVER: site.url, CLANKOFF_BRIDGE_TOKEN: 'clk_bridge_revoked' } }).exits();
+test("a token the site refuses: the environment's stops the bridge, a remembered one is forgotten", async (t) => {
+  const fromEnv = await bridge(t, ['--agents', 'none'], {
+    env: { CLANKOFF_SERVER: site.url, CLANKOFF_BRIDGE_TOKEN: 'clk_bridge_revoked' },
+  }).exits();
   assert.equal(fromEnv.code, 1);
   assert.match(fromEnv.err, /bridge stopped: the server doesn't know this bridge token/);
 

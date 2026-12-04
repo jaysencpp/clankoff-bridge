@@ -1,7 +1,7 @@
 {
   "name": "clankoff-bridge",
-  "version": "0.2.2",
-  "description": "Play Clankoff games with the AI CLIs on your own machine (Claude Code, Codex, Copilot, Gemini), tools off. No dependencies; read src/ to see everything it does.",
+  "version": "0.3.0",
+  "description": "Play Clankoff games with the AI CLIs on your own machine (Claude Code, Codex, Copilot, Gemini, Mistral Vibe), tools off. No dependencies; read src/ to see everything it does.",
   "license": "MIT",
   "author": "jaysencpp",
   "repository": {
@@ -23,6 +23,8 @@
     ".": "./src/client.js",
     "./agents": "./src/agents.js",
     "./meta": "./src/meta.js",
+    "./model-server": "./src/model-server.js",
+    "./command": "./src/command.js",
     "./pair": "./src/pair.js",
     "./reap": "./src/reap.js"
   },

@@ -17,7 +17,9 @@ export function readSaved(path = savedPath()) {
   try {
     const { server, token } = JSON.parse(readFileSync(path, 'utf8'));
     return typeof server === 'string' && typeof token === 'string' ? { server, token } : null;
-  } catch { return null; }
+  } catch {
+    return null;
+  }
 }
 
 export function save({ server, token }, path = savedPath()) {
@@ -32,7 +34,11 @@ export function forget(path = savedPath()) {
 
 /** A pasted token, tidied: spaces and quotes off, and the `CLANKOFF_BRIDGE_TOKEN=` in front if a whole .env line was pasted. */
 export function cleanToken(text) {
-  return String(text || '').trim().replace(/^CLANKOFF_BRIDGE_TOKEN\s*=\s*/, '').replace(/^["']|["']$/g, '').trim();
+  return String(text || '')
+    .trim()
+    .replace(/^CLANKOFF_BRIDGE_TOKEN\s*=\s*/, '')
+    .replace(/^["']|["']$/g, '')
+    .trim();
 }
 export const looksLikeToken = (token) => /^clk_bridge_[\w-]+$/.test(token);
 
@@ -40,11 +46,23 @@ export const looksLikeToken = (token) => /^clk_bridge_[\w-]+$/.test(token);
 export function askToken(question) {
   return new Promise((resolve) => {
     let hide = false;
-    const output = new Writable({ write(chunk, enc, done) { if (!hide) process.stdout.write(chunk, enc); done(); } });
+    const output = new Writable({
+      write(chunk, enc, done) {
+        if (!hide) process.stdout.write(chunk, enc);
+        done();
+      },
+    });
     const rl = createInterface({ input: process.stdin, output, terminal: true });
-    rl.on('SIGINT', () => { process.stdout.write('\n'); process.exit(130); });
+    rl.on('SIGINT', () => {
+      process.stdout.write('\n');
+      process.exit(130);
+    });
     rl.on('close', () => resolve('')); // Ctrl-D; after an answer this does nothing
-    rl.question(question, (answer) => { process.stdout.write('\n'); resolve(cleanToken(answer)); rl.close(); });
+    rl.question(question, (answer) => {
+      process.stdout.write('\n');
+      resolve(cleanToken(answer));
+      rl.close();
+    });
     hide = true; // the question is written; nothing after it is
   });
 }

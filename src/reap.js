@@ -8,7 +8,11 @@ import { readdirSync, readFileSync, readlinkSync } from 'node:fs';
 function listProcs() {
   const out = [];
   let names;
-  try { names = readdirSync('/proc'); } catch { return null; }
+  try {
+    names = readdirSync('/proc');
+  } catch {
+    return null;
+  }
   for (const name of names) {
     if (!/^\d+$/.test(name)) continue;
     try {
@@ -16,14 +20,22 @@ function listProcs() {
       // Fields after "(comm) ": state ppid pgrp ... ; starttime is field 22 overall.
       const f = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
       let cwd = null;
-      try { cwd = readlinkSync(`/proc/${name}/cwd`).replace(/ \(deleted\)$/, ''); } catch {}
+      try {
+        cwd = readlinkSync(`/proc/${name}/cwd`).replace(/ \(deleted\)$/, '');
+      } catch {}
       out.push({ pid: +name, ppid: +f[1], pgid: +f[2], start: f[19], cwd });
-    } catch { /* exited while we looked, or not ours */ }
+    } catch {
+      /* exited while we looked, or not ours */
+    }
   }
   return out;
 }
 
-const send = (pid, sig) => { try { process.kill(pid, sig); } catch {} };
+const send = (pid, sig) => {
+  try {
+    process.kill(pid, sig);
+  } catch {}
+};
 
 /**
  * Terminate the process tree of an agent run: the group led by `pid`, all descendants, and any
@@ -33,7 +45,8 @@ const send = (pid, sig) => { try { process.kill(pid, sig); } catch {} };
  */
 export function reapTree({ pid, dir, signal = 'SIGTERM', graceMs = 3000 }) {
   const procs = listProcs();
-  if (!procs) { // no /proc: best effort via the process group
+  if (!procs) {
+    // no /proc: best effort via the process group
     if (pid) send(-pid, signal);
     return [];
   }

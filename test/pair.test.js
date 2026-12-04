@@ -13,11 +13,15 @@ async function siteAnswering(t, answer) {
   return site;
 }
 
-test('startPairing sends the token\'s hash and builds the link from the code', async (t) => {
+test("startPairing sends the token's hash and builds the link from the code", async (t) => {
   const site = await siteAnswering(t, { body: { code: 'ABCD-2345', expiresIn: 300 } });
   const p = await startPairing(site.url);
   assert.match(p.token, /^clk_bridge_[\w-]{32}$/, 'a fresh random token');
-  assert.deepEqual(site.pairings, [{ tokenHash: createHash('sha256').update(p.token).digest('hex') }], 'only the hash is sent');
+  assert.deepEqual(
+    site.pairings,
+    [{ tokenHash: createHash('sha256').update(p.token).digest('hex') }],
+    'only the hash is sent',
+  );
   assert.equal(p.code, 'ABCD-2345');
   assert.equal(p.url, `${site.url}/account#pair=ABCD-2345`);
   assert.equal(p.expiresIn, 300);
@@ -25,7 +29,12 @@ test('startPairing sends the token\'s hash and builds the link from the code', a
 });
 
 test('how long the link lasts is kept within sensible bounds', async (t) => {
-  for (const [sent, kept] of [[undefined, 600], [1, 30], [86_400, 3600], ['soon', 600]]) {
+  for (const [sent, kept] of [
+    [undefined, 600],
+    [1, 30],
+    [86_400, 3600],
+    ['soon', 600],
+  ]) {
     const site = await siteAnswering(t, { body: { code: 'ABCD-2345', expiresIn: sent } });
     assert.equal((await startPairing(site.url)).expiresIn, kept, `expiresIn ${sent}`);
   }
@@ -34,11 +43,15 @@ test('how long the link lasts is kept within sensible bounds', async (t) => {
 test('only a code goes into the link', async (t) => {
   for (const code of ['abcd-2345', 'ABCD-2345&next=https://evil.example', 'ABCD2345', '', undefined, { a: 1 }]) {
     const site = await siteAnswering(t, { body: { code } });
-    await assert.rejects(startPairing(site.url), (e) => e.status === 200 && /doesn't understand/.test(e.message), `code ${JSON.stringify(code)}`);
+    await assert.rejects(
+      startPairing(site.url),
+      (e) => e.status === 200 && /doesn't understand/.test(e.message),
+      `code ${JSON.stringify(code)}`,
+    );
   }
 });
 
-test('a site that can\'t pair says so with a status; one that can\'t be reached has none', async (t) => {
+test("a site that can't pair says so with a status; one that can't be reached has none", async (t) => {
   const old = await siteAnswering(t, { status: 404, body: { error: 'Not found' } });
   await assert.rejects(startPairing(old.url), (e) => e.status === 404 && e.message === 'Not found');
   const busy = await siteAnswering(t, { status: 429, body: {} });
@@ -56,24 +69,37 @@ test('waitForApproval asks until the link is approved', async (t) => {
   setTimeout(() => site.tokens.set(token, 'Ada'), 60);
   assert.equal(await waitForApproval(site.url, { token, expiresIn: 5 }, { every: 10 }), 'Ada');
   assert.ok(site.whoami.length >= 2, 'it asked more than once');
-  assert.ok(site.whoami.every((h) => h === `Bearer ${token}`), 'the token is sent in a header');
+  assert.ok(
+    site.whoami.every((h) => h === `Bearer ${token}`),
+    'the token is sent in a header',
+  );
 });
 
 test('waitForApproval stops when the link is declined or runs out', async (t) => {
   const site = await fakeSite();
   t.after(() => site.stop());
   // declined (or expired on the site): the token is simply unknown
-  await assert.rejects(waitForApproval(site.url, { token: 'clk_bridge_declined', expiresIn: 5 }, { every: 10 }), /declined on the site, or the link ran out/);
+  await assert.rejects(
+    waitForApproval(site.url, { token: 'clk_bridge_declined', expiresIn: 5 }, { every: 10 }),
+    /declined on the site, or the link ran out/,
+  );
   // never clicked
   site.pending.add('clk_bridge_ignored');
-  await assert.rejects(waitForApproval(site.url, { token: 'clk_bridge_ignored', expiresIn: 0.1 }, { every: 10 }), /ran out before anyone clicked/);
+  await assert.rejects(
+    waitForApproval(site.url, { token: 'clk_bridge_ignored', expiresIn: 0.1 }, { every: 10 }),
+    /ran out before anyone clicked/,
+  );
 });
 
-test('waitForApproval keeps waiting through a moment offline', async (t) => {
+test('waitForApproval keeps waiting through a moment offline', async () => {
   const site = await fakeSite();
   const url = site.url;
   await site.stop();
-  await assert.rejects(waitForApproval(url, { token: 'clk_bridge_offline', expiresIn: 0.1 }, { every: 10 }), /ran out before anyone clicked/, 'a failed request is not a refusal');
+  await assert.rejects(
+    waitForApproval(url, { token: 'clk_bridge_offline', expiresIn: 0.1 }, { every: 10 }),
+    /ran out before anyone clicked/,
+    'a failed request is not a refusal',
+  );
 });
 
 test('no browser is opened on a machine without a desktop', () => {
